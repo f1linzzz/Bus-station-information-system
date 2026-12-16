@@ -40,3 +40,41 @@ class UITests(unittest.TestCase):
                 win.close()
                 win.deleteLater()
                 app.processEvents()
+
+    def test_refresh_and_lock(self):
+        from main import QApplication,Window,Station,theme,QDate,day
+        from station import LATE
+        app=QApplication.instance() or QApplication([])
+        s=Station(':memory:')
+        self.addCleanup(s.db.close)
+        admin=s.login('admin','Demo2026')['id']
+        tomorrow=QDate.currentDate().addDays(20)
+        key=s.schedule('Проверка',1,1,1,1,tomorrow.toString('yyyy-MM-dd')+' 10:00')
+        s.sell(key,1,1)
+        passenger=s.login('pass','Demo2026')['id']
+        win=Window(s)
+        self.addCleanup(win.close)
+        win.show()
+        app.processEvents()
+        with patch('widgets.error') as errors:
+            win.date.setDate(tomorrow)
+            win.search.setText('Проверка')
+            win.tick()
+            self.assertEqual(win.grid.selected()['id'],key)
+            self.assertEqual(day(win.date),tomorrow.toString('yyyy-MM-dd'))
+            win.open_page('tickets')
+            win.search.setText('Проверка')
+            s.uid=admin
+            s.move(key,LATE,'Туман',35)
+            s.uid=passenger
+            win.tick()
+            self.assertEqual(win.grid.selected()['eta'][-5:],'10:35')
+            self.assertEqual(win.grid.selected()['reason'],'Туман')
+            errors.assert_not_called()
+            s.uid=admin
+            s.toggle(passenger)
+            s.uid=passenger
+            win.tick()
+            self.assertTrue(win.logout)
+            self.assertFalse(win.isVisible())
+            errors.assert_called_once()

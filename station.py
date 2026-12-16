@@ -32,6 +32,11 @@ def check(ok, msg):
 def password(value,salt):
     return hashlib.pbkdf2_hmac('sha256',value.encode(),salt,600000)
 
+def sale_quote(trip):
+    return tuple(trip[k] for k in (
+        'number','path','departure','expected','price','bus','seats','gate'
+    ))
+
 class Station:
     def __init__(self,path, demo=True):
         self.db=sqlite3.connect(path,timeout=5,isolation_level=None)
@@ -119,9 +124,16 @@ class Station:
     def save(self,table,data,key=None):
         with self.atomic():
             self.allow(*( (CASH,) if table=='passengers' else (DISP,) ))
+            check(table in FIELDS,'Неизвестный справочник.')
             fields=FIELDS[table].split()
             vals=[str(data[k]).strip() for k in fields]
             check(all(v or k=='note' for k,v in zip(fields,vals)),'Заполните обязательные поля.')
+            limits={'routes':{'price':999999,'minutes':10080,'km':20000},
+                    'buses':{'year':date.today().year+1,'seats':90}}
+            for field,maximum in limits.get(table,{}).items():
+                value=str(data[field]).strip()
+                check(value.isascii() and value.isdecimal() and 1<=int(value)<=maximum,
+                      f'Введите целое число от 1 до {maximum}.')
             if table=='drivers':
                 check(data['birth']<data['hired']<=stamp()[:10],'Проверьте даты рождения и приёма.')
                 check(data['state'] in DRIVER_STATES,'Неверный статус.')
@@ -164,6 +176,7 @@ class Station:
         return row
 
     def _resources(self,bus,driver,platform,start,end,key=0):
+        check(self.one('SELECT id FROM platforms WHERE id=?',platform),'Выберите существующую платформу.')
         b=self.one('SELECT * FROM buses WHERE id=?',bus)
         d=self.one('SELECT * FROM drivers WHERE id=?',driver)
         check(b and b['state']==BUS_STATES[0],'Автобус недоступен. Проверьте техническое состояние.')
@@ -177,7 +190,9 @@ class Station:
             right=datetime.fromisoformat(t['arrival'])+delta
             if t['departed']:
                 actual=datetime.fromisoformat(t['departed'])
-                right=max(right,actual+(right-left),datetime.now())
+                # До отметки о прибытии занят и текущий минутный интервал.
+                next_minute=datetime.now().replace(second=0,microsecond=0)+timedelta(minutes=1)
+                right=max(right,actual+(right-left),next_minute)
                 left=min(left,actual)
             if start<right and left<end:
                 for field,value,label in [('bus',bus,'Автобус занят'),('driver',driver,'Водитель занят')]:
@@ -227,7 +242,7 @@ class Station:
                 check(reason.strip(),'Укажите причину.')
                 t['reason']=reason.strip()
             if status==LATE:
-                check(delay>0,'Задайте общую задержку в минутах.')
+                check(type(delay) is int and 1<=delay<=1440,'Укажите задержку от 1 до 1440 минут.')
                 t['delay']=delay
             if status in (LATE,BOARD,WAY):
                 planned=datetime.fromisoformat(t['departure'])
@@ -249,8 +264,8 @@ class Station:
             u=self.allow(CASH,PASS)
             t=self.trip(key)
             check(t['status'] in (PLAN,BOARD,LATE) and t['expected'][:16]>stamp(),'Продажа на рейс закрыта.')
-            check(quote is None or quote==(t['path'],t['departure'],t['price']),'Рейс изменён. Откройте продажу заново.')
-            check(1<=seat<=t['seats'],'Проверьте номер места.')
+            check(quote is None or quote==sale_quote(t),'Рейс изменён. Откройте продажу заново.')
+            check(type(seat) is int and 1<=seat<=t['seats'],'Проверьте номер места.')
             if u['role']==PASS:
                 passenger=self.one('SELECT id FROM passengers WHERE user_id=?',self.uid)['id']
             check(passenger,'Выберите пассажира.')
@@ -262,7 +277,7 @@ class Station:
 
     def tickets(self,key=None):
         u=self.allow()
-        return self.rows("""SELECT x.*, p.name, b.path,b.number,b.departure,b.status,b.gate,b.expected
+        return self.rows("""SELECT x.*, p.name, b.path,b.number,b.departure,b.status,b.gate,b.expected,b.reason
           FROM tickets x JOIN passengers p ON p.id=x.passenger JOIN board b ON b.id=x.trip
           WHERE (? IS NULL OR x.id=?) AND (?<>? OR p.user_id=?) ORDER BY x.id DESC""",
           key,key,u['role'],PASS,self.uid)
@@ -270,6 +285,7 @@ class Station:
     def refund(self,key):
         with self.atomic():
             self.allow(CASH,PASS)
+            check(key is not None,'Выберите билет.')
             rows=self.tickets(key)
             check(rows and not rows[0]['refunded'],'Билет недоступен или уже возвращён.')
             check(rows[0]['status'] not in (WAY,DONE),'Рейс уже отправлен.')

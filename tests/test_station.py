@@ -9,6 +9,77 @@ from station import Station,stamp,PLAN,BOARD,WAY,DONE,CANCEL,LATE,ADMIN
 from reports import report,ticket,export
 
 class Tests(unittest.TestCase):
+    def test_changed_sale(self):
+        from station import sale_quote
+        for change in (
+            lambda: self.s.move(self.key,LATE,'Погода',15),
+            lambda: self.s.schedule('Т1',1,2,1,1,stamp(self.start),key=self.key),
+            lambda: self.s.schedule('Т1',1,2,1,2,stamp(self.start),key=self.key),
+        ):
+            quote=sale_quote(self.s.trip(self.key))
+            change()
+            with self.assertRaisesRegex(ValueError,'изменён'):
+                self.s.sell(self.key,1,2,quote)
+        self.assertEqual(self.s.trip(self.key)['taken'],0)
+        self.s.sell(self.key,1,2,sale_quote(self.s.trip(self.key)))
+
+    def test_two_cashiers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        barrier=Barrier(2)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'shared.db'
+            db=sqlite3.connect(path)
+            self.s.db.backup(db)
+            db.close()
+            def buy(person):
+                s=Station(path)
+                try:
+                    s.login('cash','Demo2026')
+                    barrier.wait(timeout=10)
+                    s.sell(self.key,1,person)
+                    return 'Продано'
+                except ValueError as e:
+                    return str(e)
+                finally:
+                    s.db.close()
+            with ThreadPoolExecutor(2) as pool:
+                self.assertCountEqual(pool.map(buy,[2,3]),['Продано','Место уже занято.'])
+            reopened=Station(path)
+            try:
+                self.assertEqual(reopened.trip(self.key)['taken'],1)
+                self.assertEqual(reopened.rows('PRAGMA foreign_key_check'),[])
+            finally:
+                reopened.db.close()
+
+    def test_reject_invalid_input(self):
+        with self.assertRaises(ValueError):
+            self.s.sell(self.key,1.5,2)
+        with self.assertRaises(ValueError):
+            self.s.move(self.key,LATE,'Погода',1441)
+        with self.assertRaisesRegex(ValueError,'платформу'):
+            self.s.schedule('Т2',1,2,2,999,stamp(self.start))
+        with self.assertRaises(ValueError):
+            self.s.save('routes',dict(code='Т',origin=1,destination=2,minutes=60,price=12.5,km=10))
+
+    def test_roles_and_refund_report(self):
+        self.s.login('cash','Demo2026')
+        tid=self.s.sell(self.key,3,2)
+        with self.assertRaises(ValueError):
+            report(self.s,1,stamp(self.start)[:10],self.key)
+        self.s.login('dispatch','Demo2026')
+        with self.assertRaises(ValueError):
+            self.s.sell(self.key,1,1)
+        self.s.move(self.key,LATE,'Погода',30)
+        self.assertEqual(self.s.tickets(tid)[0]['expected'][:16],stamp(self.start+timedelta(minutes=30)))
+        self.s.move(self.key,CANCEL,'Закрыта дорога')
+        self.s.login('cash','Demo2026')
+        self.s.refund(tid)
+        rows=report(self.s,2,stamp()[:10])[2]
+        self.assertCountEqual([row[-1] for row in rows if row[1]==tid],[850,-850])
+        with self.assertRaises(ValueError):
+            self.s.refund(tid)
+
     @classmethod
     def setUpClass(cls):
         cls.tmp=tempfile.TemporaryDirectory()
@@ -30,6 +101,18 @@ class Tests(unittest.TestCase):
         self.addCleanup(self.s.db.close)
         self.start=datetime.now().replace(hour=8,minute=0,second=0,microsecond=0)+timedelta(days=30)
         self.key=self.s.schedule('Т1',1,1,1,1,stamp(self.start))
+
+    def test_vehicle_still_on_way(self):
+        self.s.move(self.key,BOARD)
+        with patch('station.datetime',wraps=datetime) as dt:
+            dt.now.return_value=self.start
+            self.s.move(self.key,WAY)
+            dt.now.return_value=self.start+timedelta(hours=4)
+            departure=stamp(dt.now.return_value)
+            with self.assertRaisesRegex(ValueError,'Автобус занят'):
+                self.s.schedule('Т2',1,1,2,2,departure)
+            self.s.move(self.key,DONE)
+            self.s.schedule('Т2',1,1,2,2,departure)
 
     def test_bus_back_to_back(self):
         self.s.schedule('Т2',2,1,2,1,stamp(self.start+timedelta(minutes=210)))
@@ -106,6 +189,9 @@ class Tests(unittest.TestCase):
         self.s.move(self.key,LATE,'Погода',30)
         self.s.move(self.key,BOARD)
         with patch('station.datetime',wraps=datetime) as dt:
+            dt.now.return_value=self.start+timedelta(minutes=29)
+            with self.assertRaisesRegex(ValueError,"ещё не наступило"):
+                self.s.move(self.key,WAY)
             dt.now.return_value=self.start+timedelta(minutes=30)
             self.s.move(self.key,WAY)
             dt.now.return_value=self.start+timedelta(hours=4)

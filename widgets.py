@@ -24,6 +24,7 @@ def theme(dark=False):
     QPushButton#nav {{text-align:left;color:#c5d6de;background:transparent;border:0;padding:10px 12px;}}
     QPushButton#nav:checked {{color:white;background:#235566;font-weight:bold}}
     QPushButton#nav:hover {{background:#274452}}
+    QPushButton:focus {{border:2px solid {accent}}}
     QLineEdit,QComboBox,QSpinBox,QDateEdit,QDateTimeEdit {{background:{paper};border:1px solid {line};border-radius:5px;padding:7px;min-height:18px}}
     QLineEdit:focus,QComboBox:focus {{border:1px solid {accent}}}
     QTableWidget,QListView,QMenu {{background:{paper};border:1px solid {line};selection-background-color:{hover};selection-color:{fg};outline:none}}
@@ -101,11 +102,11 @@ class Form(QDialog):
         self.setWindowTitle(title)
         self.setMinimumWidth(440)
         self.layout_box=QVBoxLayout(self)
-        self.layout_box.setContentsMargins(22,20,22,20)
-        self.layout_box.setSpacing(14)
+        self.layout_box.setContentsMargins(22,12,22,12)
+        self.layout_box.setSpacing(8)
         self.layout_box.addWidget(label(title,'title'))
         f=QFormLayout()
-        f.setVerticalSpacing(9)
+        f.setVerticalSpacing(6)
         f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.layout_box.addLayout(f)
         self.inputs={}
