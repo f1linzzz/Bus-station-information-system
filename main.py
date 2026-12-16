@@ -1,14 +1,68 @@
 """Автовокзал — рабочее место диспетчера."""
 import os
-import sys
 import sqlite3
+import sys
+from collections.abc import Callable
+from datetime import date, timedelta
 from pathlib import Path
-from datetime import date,timedelta
-from PySide6.QtCore import QEventLoop,QSettings,QTimer
-from widgets import *
-from station import (Station,ADMIN,DISP,CASH,PASS,ROLES,PLAN,BOARD,WAY,DONE,LATE,CANCEL,
-                     STATES,NEXT,BUS_STATES,DRIVER_STATES,sale_quote,stamp,check)
-from reports import report,ticket,export,KINDS
+
+from PySide6.QtCore import QDate, QEventLoop, QSettings, Qt, QTimer
+from PySide6.QtGui import QCloseEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from reports import KINDS, Document, export, report, ticket
+from station import (
+    ADMIN,
+    BOARD,
+    BUS_STATES,
+    CANCEL,
+    CASH,
+    DISP,
+    DRIVER_STATES,
+    LATE,
+    NEXT,
+    PASS,
+    PLAN,
+    ROLES,
+    STATES,
+    Row,
+    Station,
+    check,
+    sale_quote,
+    stamp,
+)
+from widgets import (
+    Field,
+    FieldKind,
+    Form,
+    Grid,
+    attempt,
+    button,
+    combo,
+    confirm,
+    datebox,
+    day,
+    label,
+    line,
+    theme,
+)
 
 CAT={
  'routes':('Маршруты','Номер|Откуда|Куда|Км|В пути, мин|Цена, ₽','code origin destination km minutes price'),
@@ -20,13 +74,13 @@ CAT={
  'audit_log':('Журнал действий','Время|Логин|Действие|Подробности','stamp login action detail')
 }
 
-def account(parent,s,staff=False):
-    fields=[('name','ФИО',''),('login','Логин',''),('pw','Пароль от 8 знаков','pw')]
+def account(parent:QWidget,s:Station,staff:bool=False)->bool:
+    fields:list[Field]=[('name','ФИО',''),('login','Логин',''),('pw','Пароль от 8 знаков','pw')]
     fields.append(('role','Роль',list(ROLES[:3])) if staff else ('phone','Телефон',''))
     return Form(parent,'Новый сотрудник' if staff else 'Регистрация пассажира',fields).submit(lambda x:s.register(**x),'Создать')
 
 class Login(QDialog):
-    def __init__(self,s):
+    def __init__(self,s:Station)->None:
         super().__init__()
         self.setWindowTitle('Автовокзал · Вход')
         self.setMinimumWidth(405)
@@ -36,7 +90,7 @@ class Login(QDialog):
         self.login=QLineEdit()
         self.pw=QLineEdit()
         self.pw.setEchoMode(QLineEdit.EchoMode.Password)
-        def enter():
+        def enter()->None:
             s.login(self.login.text(),self.pw.text())
             self.accept()
         ok=button('Войти',lambda:attempt(self,enter),'main')
@@ -45,14 +99,14 @@ class Login(QDialog):
                   label('Пароль'),self.pw,ok,button('Регистрация пассажира',lambda:account(self,s)),
                   label('Демо · пароль Demo2026','hint')]:
             box.addWidget(w)
-        def demo(user):
+        def demo(user:str)->None:
             self.login.setText(user)
             self.pw.setText('Demo2026')
         for role,user in zip(ROLES,['admin','dispatch','cash','pass']):
             box.addLayout(line(role,None,button(user,lambda u=user:demo(u))))
 
 class Window(QMainWindow):
-    def __init__(self,s):
+    def __init__(self,s:Station)->None:
         super().__init__()
         self.s=s
         self.user=s.allow()
@@ -64,6 +118,7 @@ class Window(QMainWindow):
         self.resize(1320,820)
         self.setMinimumSize(960,510)
         self.logout=False
+        self.loop=QEventLoop(self)
         host=QWidget()
         self.setCentralWidget(host)
         root=QHBoxLayout(host)
@@ -122,7 +177,7 @@ class Window(QMainWindow):
         self.open_page('board')
         self.tick()
 
-    def tick(self):
+    def tick(self)->None:
         self.clock.setText('Местное время   '+stamp())
         if self.isVisible() and not QApplication.activeModalWidget():
             if self.page in ('board','tickets'):
@@ -130,41 +185,40 @@ class Window(QMainWindow):
             else:
                 attempt(self,self.check_session)
 
-    def check_session(self):
+    def check_session(self)->None:
         try:
             self.s.allow()
         except ValueError:
             self.exit_user()
             raise
 
-    def closeEvent(self,event):
+    def closeEvent(self,event:QCloseEvent)->None:
         self.timer.stop()
-        if hasattr(self,"loop"):
-            self.loop.quit()
+        self.loop.quit()
         event.accept()
 
-    def exit_user(self):
+    def exit_user(self)->None:
         self.logout=True
         self.close()
 
-    def switch(self):
+    def switch(self)->None:
         dark=self.settings.value('dark','0')!='1'
         self.settings.setValue('dark','1' if dark else '0')
         theme(dark)
 
-    def profile(self):
+    def profile(self)->None:
         u=self.user
         f=Form(self,'Профиль',[('old','Текущий пароль','pw'),('new','Новый пароль','pw')])
         f.layout_box.insertWidget(1,label(u['name']+' · '+u['role'],'hint'))
         f.submit(lambda x:self.s.change_password(**x),'Изменить пароль')
 
-    def cmd(self,text,fn,style=''):
-        def invoke():
+    def cmd(self,text:str,fn:Callable[[],object],style:str='')->QPushButton:
+        def invoke()->None:
             self.check_session()
             return fn()
         return button(text,lambda:attempt(self,invoke),style)
 
-    def open_page(self,k):
+    def open_page(self,k:str)->None:
         if k not in self.nav_buttons:
             return
         self.page=k
@@ -207,20 +261,19 @@ class Window(QMainWindow):
         self.box.addWidget(self.note)
         self.refresh()
 
-    def refresh(self,*args):
-        def load():
+    def refresh(self,*args:object)->None:
+        def load()->None:
             self.check_session()
             self.load()
         attempt(self,load)
 
-    def dates(self):
+    def dates(self)->list[QWidget]:
         return [button('‹',lambda:self.date.setDate(self.date.date().addDays(-1))),self.date,
                 button('›',lambda:self.date.setDate(self.date.date().addDays(1))),
                 button('Сегодня',lambda:self.date.setDate(QDate.currentDate()))]
 
-    def show_rows(self,headers,rows,keys):
-        old=self.grid.currentRow()
-        keep=self.grid.data_rows[old].get('id') if old>=0 and isinstance(self.grid.data_rows[old],dict) else None
+    def show_rows(self,headers:list[str],rows:list[Row],keys:list[str])->None:
+        keep=self.grid.selected().get('id') if self.grid.currentRow()>=0 else None
         query=self.search.text().strip().casefold()
         rows=[r for r in rows if query in ' '.join(str(r[k]) for k in keys).casefold()]
         self.grid.fill(headers,rows,keys)
@@ -230,7 +283,7 @@ class Window(QMainWindow):
                 break
         self.note.setText(f'Записей: {len(rows)}' if rows else 'Нет записей. Измените дату или условия поиска.')
 
-    def board(self):
+    def board(self)->None:
         self.search.setPlaceholderText('Номер, город, автобус…')
         self.status=combo(['Все статусы',*STATES])
         self.status.currentIndexChanged.connect(self.refresh)
@@ -240,7 +293,7 @@ class Window(QMainWindow):
             tools=[self.cmd('Новый рейс',lambda:self.trip_form('new'),'main'),
                    self.cmd('Изменить',lambda:self.trip_form('edit')),
                    self.cmd('Копия',lambda:self.trip_form('copy')),
-                   self.cmd('Статус',self.move),
+                   self.cmd('Статус',self.change_status),
                    self.cmd('Удалить',lambda:self.remove('trips'),'danger')]
         if self.seller:
             tools.append(self.cmd('Оформить билет',self.sale,'main'))
@@ -248,7 +301,7 @@ class Window(QMainWindow):
         self.info=label('')
         self.info.setWordWrap(True)
         self.box.addWidget(self.info)
-        def summary():
+        def summary()->None:
             if self.page!='board':
                 return
             if self.grid.currentRow()<0 or self.grid.currentRow()>=len(self.grid.data_rows):
@@ -267,7 +320,7 @@ class Window(QMainWindow):
             self.info.setText(text)
         self.grid.itemSelectionChanged.connect(summary)
         self.grid.cellDoubleClicked.connect(lambda *_:attempt(self,lambda:self.trip_form('edit') if self.ops else self.sale()))
-        def load():
+        def load()->None:
             rows=self.s.rows('SELECT * FROM board WHERE date(departure)=? ORDER BY departure',day(self.date))
             if self.status.currentIndex():
                 rows=[r for r in rows if r['status']==self.status.currentData()]
@@ -281,65 +334,69 @@ class Window(QMainWindow):
             summary()
         self.load=load
 
-    def options(self,table):
+    def options(self,table:str)->list[tuple[int,str]]:
         sql={'buses':"SELECT id,plate||' · '||brand||' · '||seats||' мест' AS name FROM buses",
              'routes':"SELECT r.id,r.code||' · '||a.name||' → '||b.name AS name FROM routes r JOIN cities a ON a.id=r.origin JOIN cities b ON b.id=r.destination",
              'passengers':"SELECT id,name||' · '||phone AS name FROM passengers"}.get(table,f'SELECT id,name FROM {table}')
         return [(r['id'],r['name']) for r in self.s.rows(sql+' ORDER BY name')]
 
-    def trip_form(self,mode):
+    def trip_form(self,mode:str)->None:
         self.check_session()
         v={} if mode=='new' else dict(self.grid.selected())
         if mode!='edit':
             v['number']=''
             v['departure']=day(self.date)+' 12:00'
-        fields=[('number','Номер рейса',''),('route','Маршрут',self.options('routes')),
+        fields:list[Field]=[('number','Номер рейса',''),('route','Маршрут',self.options('routes')),
                 ('departure','Отправление','time'),('driver','Водитель',self.options('drivers')),
                 ('bus','Автобус',self.options('buses')),('platform','Платформа',self.options('platforms'))]
         if mode!='edit':
             fields.append(('days','Дней подряд',(1,31)))
         f=Form(self,'Изменить рейс' if mode=='edit' else 'Новый рейс',fields,v)
         f.layout_box.addWidget(label('Время прибытия и цена определяются по маршруту.','hint'))
-        def save_trip(data):
+        saved:Row={}
+        def save_trip(data:Row)->None:
             self.s.schedule(**data,key=v['id'] if mode=='edit' else None)
+            saved.update(data)
         if f.submit(save_trip):
-            self.date.setDate(f.inputs['departure'].date())
+            self.date.setDate(QDate.fromString(saved['departure'][:10],'yyyy-MM-dd'))
             self.status.setCurrentIndex(0)
             self.search.clear()
             self.refresh()
-            number=f.inputs['number'].text().strip()
-            if mode!='edit' and f.inputs['days'].value()>1:
+            number=saved['number']
+            if mode!='edit' and saved['days']>1:
                 number+='-'+self.date.date().toString('yyyyMMdd')
             for index,row in enumerate(self.grid.data_rows):
                 if row['number']==number:
                     self.grid.selectRow(index)
                     break
 
-    def move(self):
+    def change_status(self)->None:
         t=self.grid.selected()
         check(NEXT[t['status']],'Рейс завершён или отменён.')
         f=Form(self,'Статус · '+t['number'],[('status','Новый статус',NEXT[t['status']]),
               ('delay','Общая задержка, мин',(0,1440)),('reason','Причина','')],{'delay':t['delay']})
-        def update():
-            state=f.inputs['status'].currentData()
+        status=f.inputs['status']
+        assert isinstance(status,QComboBox)
+        def update()->None:
+            state=status.currentData()
             f.inputs['delay'].setEnabled(state==LATE)
             f.inputs['reason'].setEnabled(state in (CANCEL,LATE))
-        f.inputs['status'].currentIndexChanged.connect(update)
+        status.currentIndexChanged.connect(update)
         update()
-        def apply(x):
+        def apply(x:Row)->None:
             if x['status']==CANCEL:
                 check(confirm(f,f"Отменить рейс? Продано билетов: {t['taken']}. Возвраты оформляются отдельно."),'Отмена рейса не выполнена.')
             self.s.move(t['id'],**x)
         if f.submit(apply):
             self.refresh()
 
-    def remove(self,k):
+    def remove(self,k:str)->None:
         key=self.grid.selected()['id']
         if confirm(self,'Удалить выбранную запись?'):
             self.s.delete(k,key)
             self.refresh()
 
-    def edit(self,k,add=False):
+    def edit(self,k:str,add:bool=False)->int|None:
         self.check_session()
         if k=='users':
             if account(self,self.s,True):
@@ -348,24 +405,24 @@ class Window(QMainWindow):
         title,labels,keys=CAT[k]
         values={'year':date.today().year,'seats':40,'category':'D','birth':'1985-01-01',
                 'expires':(date.today()+timedelta(days=365)).isoformat()} if add else self.grid.selected()
-        types={'birth':'day','expires':'day','hired':'day','state':BUS_STATES if k=='buses' else DRIVER_STATES,
+        types:dict[str,FieldKind]={'birth':'day','expires':'day','hired':'day','state':BUS_STATES if k=='buses' else DRIVER_STATES,
                'year':(1950,date.today().year+1),'seats':(1,90),'km':(1,20000),'minutes':(1,10080),'price':(1,999999)}
         if k=='routes':
             types.update(origin=self.options('cities'),destination=self.options('cities'))
-        fields=[(field,text,types.get(field,'')) for field,text in zip(keys.split(),labels.split('|'))]
+        fields:list[Field]=[(field,text,types.get(field,'')) for field,text in zip(keys.split(),labels.split('|'))]
         f=Form(self,title,fields,values)
         saved=[]
         if f.submit(lambda x:saved.append(self.s.save(k,x,None if add else values['id']))):
             self.refresh()
             return saved[0]
 
-    def catalog(self,k):
-        title,labels,keys=CAT[k]
-        items=[self.search]
+    def catalog(self,k:str)->None:
+        _,labels,keys=CAT[k]
+        items:list[QWidget]=[self.search]
         if k!='audit_log' and (k!='passengers' or self.seller):
             items.append(self.cmd('Добавить',lambda:self.edit(k,True),'main'))
             if k=='users':
-                def toggle():
+                def toggle()->None:
                     if confirm(self,'Изменить доступ к системе для этой записи?'):
                         self.s.toggle(self.grid.selected()['id'])
                         self.refresh()
@@ -375,7 +432,7 @@ class Window(QMainWindow):
                 if k!='passengers':
                     items.append(self.cmd('Удалить',lambda:self.remove(k),'danger'))
         if k=='drivers':
-            def history():
+            def history()->None:
                 r=self.grid.selected()
                 dlg=QDialog(self)
                 dlg.setWindowTitle(r['name'])
@@ -386,7 +443,7 @@ class Window(QMainWindow):
                 dlg.exec()
             items.append(self.cmd('Рейсы',history))
         self.box.addLayout(line(*items))
-        def load():
+        def load()->None:
             sql={'users':"SELECT id,login,name,role,CASE enabled WHEN 1 THEN 'Открыт' ELSE 'Блокировка' END access FROM users",
                  'audit_log':"SELECT a.*,u.login FROM audit_log a LEFT JOIN users u ON a.actor=u.id ORDER BY a.id DESC"}.get(k,f'SELECT * FROM {k} ORDER BY id')
             rows=self.s.rows(sql)
@@ -400,19 +457,22 @@ class Window(QMainWindow):
             self.show_rows(labels.split('|'),rows,cols)
         self.load=load
 
-    def sale(self):
+    def sale(self)->None:
         self.check_session()
         t=self.s.trip(self.grid.selected()['id'])
         check(t['status'] in (PLAN,LATE,BOARD) and t['expected'][:16]>stamp(),'Продажа на рейс закрыта.')
         check(t['taken']<t['seats'],'Все места проданы.')
         f=Form(self,'Билет · '+t['number'],[])
         f.layout_box.addWidget(label(t['path']+'   /   '+t['expected'][:16]))
+        people=None
         if self.role!=PASS:
             people=combo(self.options('passengers'))
             people.setEditable(True)
             people.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-            people.completer().setFilterMode(Qt.MatchFlag.MatchContains)
-            def add():
+            completer=people.completer()
+            if completer is not None:
+                completer.setFilterMode(Qt.MatchFlag.MatchContains)
+            def add()->None:
                 added=self.edit('passengers',True)
                 if added:
                     people.clear()
@@ -439,9 +499,9 @@ class Window(QMainWindow):
         f.layout_box.addWidget(area)
         f.layout_box.addWidget(label('Учебная оплата. Деньги не списываются.','hint'))
         result=[]
-        def sell(x):
+        def sell(x:Row)->None:
             passenger=None
-            if self.role!=PASS:
+            if people is not None:
                 check(people.currentIndex()>=0 and people.currentText()==people.itemText(people.currentIndex()),'Выберите пассажира из списка.')
                 passenger=people.currentData()
             check(group.checkedId()>0,'Выберите свободное место.')
@@ -451,18 +511,18 @@ class Window(QMainWindow):
             if confirm(self,f'Билет № {result[0]} оформлен. Сохранить PDF?'):
                 self.download(ticket(self.s,result[0]),'pdf')
 
-    def tickets_page(self):
+    def tickets_page(self)->None:
         self.search.setPlaceholderText('Номер билета, пассажир или направление')
-        items=[self.search,self.cmd('Билет в PDF',lambda:self.download(ticket(self.s,self.grid.selected()['id']),'pdf'))]
+        items:list[QWidget]=[self.search,self.cmd('Билет в PDF',lambda:self.download(ticket(self.s,self.grid.selected()['id']),'pdf'))]
         if self.seller:
-            def refund():
+            def refund()->None:
                 r=self.grid.selected()
                 if confirm(self,f"Вернуть билет № {r['id']} на сумму {r['amount']} ₽?"):
                     self.s.refund(r['id'])
                     self.refresh()
             items.append(self.cmd('Вернуть билет',refund,'danger'))
         self.box.addLayout(line(*items))
-        def load():
+        def load()->None:
             data=self.s.tickets()
             for r in data:
                 r['eta']=r['expected'][:16] if r['status']!=CANCEL else '—'
@@ -471,7 +531,7 @@ class Window(QMainWindow):
                            'id state number departure eta status path seat name amount reason'.split())
         self.load=load
 
-    def download(self,data,ext):
+    def download(self,data:Document,ext:str)->None:
         path,_=QFileDialog.getSaveFileName(self,'Сохранить документ',f"Avtovokzal_{stamp().replace(':','-')}.{ext}",f'{ext.upper()} (*.{ext})')
         if path:
             if not path.lower().endswith('.'+ext):
@@ -479,16 +539,16 @@ class Window(QMainWindow):
             export(path,*data)
             self.statusBar().showMessage('Сохранено: '+path,8000)
 
-    def reports_page(self):
+    def reports_page(self)->None:
         kind=combo([(i,k) for i,k in enumerate(KINDS) if self.ops or i==2])
         route=QComboBox()
         self.box.addLayout(line(kind,*self.dates(),None))
         self.box.addLayout(line(route,None,*[self.cmd(ext.upper(),lambda e=ext:self.download(current(),e)) for ext in ['pdf','xlsx']]))
-        def current():
+        def current()->Document:
             if kind.currentData()==1:
                 check(route.currentData(),'На эту дату нет рейсов.')
             return report(self.s,kind.currentData(),day(self.date),route.currentData())
-        def load():
+        def load()->None:
             old=route.currentData()
             route.blockSignals(True)
             route.clear()
@@ -508,7 +568,7 @@ class Window(QMainWindow):
         kind.currentIndexChanged.connect(self.refresh)
         route.currentIndexChanged.connect(self.refresh)
 
-    def stats(self):
+    def stats(self)->None:
         self.box.addLayout(line(*self.dates(),None))
         total=label('')
         total.setWordWrap(True)
@@ -516,9 +576,14 @@ class Window(QMainWindow):
         chart=QGridLayout()
         self.box.addLayout(chart)
         self.box.addWidget(label('Отправления по направлениям · выбранная дата','hint'))
-        def load():
+        def load()->None:
             while chart.count():
-                chart.takeAt(0).widget().deleteLater()
+                item=chart.takeAt(0)
+                if item is None:
+                    break
+                widget=item.widget()
+                if widget is not None:
+                    widget.deleteLater()
             d=day(self.date)
             trips=self.s.rows('SELECT * FROM board WHERE date(departure)=?',d)
             active=[t for t in trips if t['status']!=CANCEL]
@@ -548,7 +613,7 @@ class Window(QMainWindow):
             self.note.setText('Загрузка рассчитана по действующим билетам без отменённых рейсов.')
         self.load=load
 
-def database_path():
+def database_path()->Path:
     override=os.environ.get('STATION_DIR')
     if override:
         return Path(override)/'station.db'
@@ -556,7 +621,7 @@ def database_path():
     entry=sys.executable if getattr(sys,'frozen',False) else __file__
     return Path(entry).resolve().parent/'data'/'station.db'
 
-def main():
+def main()->None:
     app=QApplication(sys.argv)
     app.setStyle('Fusion')
     app.setApplicationName('Avtovokzal')
@@ -572,10 +637,8 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     while Login(s).exec()==QDialog.DialogCode.Accepted:
         win=Window(s)
-        loop=QEventLoop()
-        win.loop=loop
         win.showMaximized()
-        loop.exec()
+        win.loop.exec()
         s.uid=None
         win.deleteLater()
         if not win.logout:

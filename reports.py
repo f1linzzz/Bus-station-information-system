@@ -1,11 +1,16 @@
-from pathlib import Path
 from html import escape
-from station import check,DISP,CASH,stamp
+from pathlib import Path
+
+from station import CASH, DISP, Station, check, stamp
+
+Document=tuple[str,list[str],list[list[object]]]
 KINDS=['Диспетчерская ведомость','Список пассажиров','Продажи и возвраты','Задержки и отмены','Загрузка автобусов']
 
-def report(s,kind,day,key=None):
+def report(s:Station,kind:int,day:str,key:int|None=None)->Document:
     s.allow(DISP,CASH) if kind==2 else s.allow(DISP)
     if kind==1:
+        if key is None:
+            raise ValueError("Выберите рейс.")
         t=s.trip(key)
         head=['Место','Пассажир','Телефон','Билет']
         data=s.rows("""SELECT x.seat,p.name,p.phone,x.id FROM tickets x JOIN passengers p ON x.passenger=p.id
@@ -31,7 +36,7 @@ def report(s,kind,day,key=None):
         label=day
     return KINDS[kind]+' · '+label,head,[list(a.values()) for a in data]
 
-def ticket(s,key):
+def ticket(s:Station,key:int)->Document:
     rows=s.tickets(key)
     check(rows,'Нет доступа к билету.')
     t=rows[0]
@@ -41,13 +46,13 @@ def ticket(s,key):
               ('Место','seat'),('Цена, руб.','amount'),('Дата оформления','sold'),('Статус рейса','status')]]
             +[['Состояние билета','Возвращён' if t['refunded'] else 'Рейс отменён' if t['status']=='Отменён' else 'Оформлен']])
 
-def export(filename,title,head,rows):
+def export(filename:str|Path,title:str,head:list[str],rows:list[list[object]])->None:
     if str(filename).lower().endswith('.xlsx'):
         from openpyxl import Workbook
-        from openpyxl.styles import Font,PatternFill
+        from openpyxl.styles import Font, PatternFill
         from openpyxl.utils import get_column_letter
         w=Workbook()
-        sheet=w.active
+        sheet=w.worksheets[0]
         sheet.title='Автовокзал'
         sheet.append([title])
         sheet.merge_cells(start_row=1,start_column=1,end_row=1,end_column=len(head))
@@ -67,19 +72,26 @@ def export(filename,title,head,rows):
         w.save(filename)
         return
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4,landscape
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import SimpleDocTemplate,Paragraph,LongTable,TableStyle,Spacer
-    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import (
+        LongTable,
+        Paragraph,
+        SimpleDocTemplate,
+        Spacer,
+        TableStyle,
+    )
     paths=['C:/Windows/Fonts/arial.ttf','/System/Library/Fonts/Supplemental/Arial.ttf',
            '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
     font=next((x for x in paths if Path(x).exists()),None)
-    check(font,'Установите Arial или DejaVu Sans для вывода кириллицы.')
+    if font is None:
+        raise ValueError('Установите Arial или DejaVu Sans для вывода кириллицы.')
     pdfmetrics.registerFont(TTFont('Station',font))
     doc=SimpleDocTemplate(str(filename),pagesize=landscape(A4) if len(head)>5 else A4,
                           leftMargin=32,rightMargin=32,topMargin=36,bottomMargin=36)
-    def para(x,size=9,color='#162D39'):
+    def para(x:object,size:int=9,color:str='#162D39')->Paragraph:
         return Paragraph(escape(str(x if x is not None else '—')),ParagraphStyle('text',fontName='Station',fontSize=size,leading=size*1.35,textColor=colors.HexColor(color)))
     content=[[para(x,9,'#FFFFFF') for x in head]]+[[para(x) for x in row] for row in rows]
     table=LongTable(content,colWidths=[(doc.width-12)/len(head)]*len(head),repeatRows=1)

@@ -1,13 +1,44 @@
-from PySide6.QtCore import Qt,QDate,QDateTime
-from PySide6.QtWidgets import *
-from PySide6.QtGui import QColor
+from collections.abc import Callable, Sequence
+
+from PySide6.QtCore import QDate, QDateTime, Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QComboBox,
+    QDateEdit,
+    QDateTimeEdit,
+    QDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from station import Row
+
+Choice=str|tuple[int,str]
+FieldKind=str|tuple[int,int]|Sequence[Choice]
+Field=tuple[str,str,FieldKind]
 import sqlite3
 
-def theme(dark=False):
+from PySide6.QtGui import QColor
+
+
+def theme(dark:bool=False)->None:
     bg,paper,fg,line,muted,hover,accent=(
       ('#161e26','#1f2b35','#e5eff0','#354751','#a6b8bf','#30434b','#75d6ca') if dark else
       ('#f4f6f7','#ffffff','#162e3b','#d9e1e4','#536977','#e4f2ef','#106c64'))
-    QApplication.instance().setStyleSheet(f"""
+    app=QApplication.instance()
+    if not isinstance(app,QApplication):
+        raise RuntimeError("Сначала создайте QApplication.")
+    app.setStyleSheet(f"""
     QWidget {{font-family:"Segoe UI","Helvetica Neue",Arial; font-size:14px; color:{fg}}}
     QMainWindow,QDialog,QMessageBox,QScrollArea,QWidget#base {{background:{bg}}}
     QLabel#title {{font-size:24px;font-weight:700;}}
@@ -36,13 +67,13 @@ def theme(dark=False):
     QToolTip {{color:{fg};background:{paper};border:1px solid {line}}}
     """)
 
-def label(text,name=''):
+def label(text:object,name:str='')->QLabel:
     w=QLabel(str(text))
     w.setTextFormat(Qt.TextFormat.PlainText)
     w.setObjectName(name)
     return w
 
-def button(text,fn,name=''):
+def button(text:str,fn:Callable[[],object],name:str='')->QPushButton:
     b=QPushButton(text)
     b.setObjectName(name)
     b.setAutoDefault(False)
@@ -50,7 +81,7 @@ def button(text,fn,name=''):
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     return b
 
-def line(*items):
+def line(*items:QWidget|str|None)->QHBoxLayout:
     lay=QHBoxLayout()
     for item in items:
         if item is None:
@@ -61,7 +92,7 @@ def line(*items):
             lay.addWidget(item)
     return lay
 
-def combo(items,value=None):
+def combo(items:Sequence[Choice],value:object=None)->QComboBox:
     c=QComboBox()
     for i in items:
         k,v=i if isinstance(i,tuple) else (i,i)
@@ -71,33 +102,33 @@ def combo(items,value=None):
     c.setMaxVisibleItems(15)
     return c
 
-def datebox(v=None):
+def datebox(v:str|None=None)->QDateEdit:
     w=QDateEdit(QDate.fromString(v,'yyyy-MM-dd') if v else QDate.currentDate())
     w.setCalendarPopup(True)
     w.setDisplayFormat('dd.MM.yyyy')
     return w
 
-def day(w):
+def day(w:QDateEdit)->str:
     return w.date().toString('yyyy-MM-dd')
 
-def error(parent,e):
+def error(parent:QWidget,e:Exception)->None:
     text=str(e)
     if isinstance(e,sqlite3.IntegrityError):
         text=('Такая запись уже существует. Проверьте уникальные поля.' if 'UNIQUE' in text else
               'Запись используется в других данных или нарушено ограничение. Проверьте поля.')
     QMessageBox.warning(parent,'Автовокзал',text)
 
-def attempt(parent,fn):
+def attempt(parent:QWidget,fn:Callable[[],object])->object:
     try:
         return fn()
     except Exception as e:
         error(parent,e)
 
-def confirm(parent,text):
+def confirm(parent:QWidget,text:str)->bool:
     return QMessageBox.question(parent,'Подтверждение',text)==QMessageBox.StandardButton.Yes
 
 class Form(QDialog):
-    def __init__(self,parent,title,fields,values=None):
+    def __init__(self,parent:QWidget,title:str,fields:Sequence[Field],values:Row|None=None)->None:
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setMinimumWidth(440)
@@ -109,10 +140,10 @@ class Form(QDialog):
         f.setVerticalSpacing(6)
         f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.layout_box.addLayout(f)
-        self.inputs={}
+        self.inputs:dict[str,QComboBox|QDateTimeEdit|QSpinBox|QLineEdit]={}
         for key,title,kind in fields:
             v=(values or {}).get(key)
-            if isinstance(kind,list):
+            if not isinstance(kind,(tuple,str)):
                 w=combo(kind,v)
             elif isinstance(kind,tuple):
                 w=QSpinBox()
@@ -132,7 +163,7 @@ class Form(QDialog):
             self.inputs[key]=w
             f.addRow(title,w)
 
-    def data(self):
+    def data(self)->Row:
         result={}
         for key,w in self.inputs.items():
             if isinstance(w,QComboBox):
@@ -150,8 +181,8 @@ class Form(QDialog):
             result[key]=value
         return result
 
-    def submit(self,fn,caption='Сохранить'):
-        def accept():
+    def submit(self,fn:Callable[[Row],object],caption:str='Сохранить')->bool:
+        def accept()->None:
             fn(self.data())
             self.accept()
         ok=button(caption,lambda:attempt(self,accept),'main')
@@ -160,7 +191,7 @@ class Form(QDialog):
         return self.exec()==QDialog.DialogCode.Accepted
 
 class Grid(QTableWidget):
-    def __init__(self):
+    def __init__(self)->None:
         super().__init__()
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -172,16 +203,17 @@ class Grid(QTableWidget):
         self.setShowGrid(False)
         self.setWordWrap(False)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self.data_rows=[]
+        self.data_rows:Sequence[Row|Sequence[object]]=[]
 
-    def fill(self,headers,rows,keys=None):
+    def fill(self,headers:Sequence[str],rows:Sequence[Row|Sequence[object]],keys:Sequence[str]|None=None)->None:
         self.clear()
         self.setRowCount(len(rows))
         self.setColumnCount(len(headers))
         self.setHorizontalHeaderLabels(headers)
         self.data_rows=rows
         for i,row in enumerate(rows):
-            for j,value in enumerate([row[k] for k in keys] if keys else row):
+            values=[row[k] for k in keys] if keys and isinstance(row,dict) else row
+            for j,value in enumerate(values):
                 s=str(value if value is not None else '—')
                 cell=QTableWidgetItem(s)
                 cell.setToolTip(s)
@@ -194,7 +226,10 @@ class Grid(QTableWidget):
         if rows:
             self.selectRow(0)
 
-    def selected(self):
+    def selected(self)->Row:
         if self.currentRow()<0:
             raise ValueError('Выберите строку в таблице.')
-        return self.data_rows[self.currentRow()]
+        row=self.data_rows[self.currentRow()]
+        if not isinstance(row,dict):
+            raise ValueError("Выберите запись в таблице.")
+        return row

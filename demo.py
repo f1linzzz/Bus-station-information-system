@@ -1,8 +1,10 @@
 """Синтетический набор для защиты, создаётся один раз."""
-from datetime import datetime,timedelta
-from station import ROLES,stamp,DONE,WAY,PLAN,LATE,BOARD
+from datetime import datetime, timedelta
 
-def seed(s):
+from station import BOARD, DONE, LATE, PLAN, ROLES, WAY, Station, stamp
+
+
+def seed(s:Station)->None:
     with s.atomic():
         for login,role in zip(['admin','dispatch','cash','pass'],ROLES):
             s._create(login,'Demo2026',role,'Алексей Орлов' if login=='pass' else role,'+7 000 000-00-01')

@@ -3,12 +3,13 @@ import importlib.util
 import os
 import unittest
 from unittest.mock import patch
+
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'),'Установите зависимости интерфейса')
 class UITests(unittest.TestCase):
-    def test_pages(self):
-        from main import QApplication,Window,Login,Station,theme,Form,day,datebox
+    def test_pages(self)->None:
+        from main import Form, Login, QApplication, Station, Window, theme
         app=QApplication.instance() or QApplication([])
         theme()
         s=Station(':memory:')
@@ -41,8 +42,8 @@ class UITests(unittest.TestCase):
                 win.deleteLater()
                 app.processEvents()
 
-    def test_refresh_and_lock(self):
-        from main import QApplication,Window,Station,theme,QDate,day
+    def test_refresh_and_lock(self)->None:
+        from main import QApplication, QDate, Station, Window, day
         from station import LATE
         app=QApplication.instance() or QApplication([])
         s=Station(':memory:')
@@ -79,8 +80,9 @@ class UITests(unittest.TestCase):
             self.assertFalse(win.isVisible())
             errors.assert_called_once()
 
-    def test_database_path(self):
+    def test_database_path(self)->None:
         from pathlib import Path
+
         import main
         with patch.dict(os.environ, STATION_DIR=''):
             self.assertEqual(main.database_path(),Path(main.__file__).resolve().parent/'data'/'station.db')
