@@ -78,3 +78,13 @@ class UITests(unittest.TestCase):
             self.assertTrue(win.logout)
             self.assertFalse(win.isVisible())
             errors.assert_called_once()
+
+    def test_database_path(self):
+        from pathlib import Path
+        import main
+        with patch.dict(os.environ, STATION_DIR=''):
+            self.assertEqual(main.database_path(),Path(main.__file__).resolve().parent/'data'/'station.db')
+            with patch('sys.frozen',True,create=True), patch('sys.executable',str(Path.cwd()/'dist'/'Avtovokzal.exe')):
+                self.assertEqual(main.database_path(),Path.cwd()/'dist'/'data'/'station.db')
+                os.environ['STATION_DIR']='demo'
+                self.assertEqual(main.database_path(),Path('demo')/'station.db')

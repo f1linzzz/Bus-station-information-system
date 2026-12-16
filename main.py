@@ -1,9 +1,10 @@
 """Автовокзал — рабочее место диспетчера."""
 import os
 import sys
+import sqlite3
 from pathlib import Path
 from datetime import date,timedelta
-from PySide6.QtCore import QEventLoop,QSettings,QTimer,QStandardPaths
+from PySide6.QtCore import QEventLoop,QSettings,QTimer
 from widgets import *
 from station import (Station,ADMIN,DISP,CASH,PASS,ROLES,PLAN,BOARD,WAY,DONE,LATE,CANCEL,
                      STATES,NEXT,BUS_STATES,DRIVER_STATES,sale_quote,stamp,check)
@@ -547,14 +548,27 @@ class Window(QMainWindow):
             self.note.setText('Загрузка рассчитана по действующим билетам без отменённых рейсов.')
         self.load=load
 
+def database_path():
+    override=os.environ.get('STATION_DIR')
+    if override:
+        return Path(override)/'station.db'
+    # В сборке PyInstaller __file__ указывает на временный каталог распаковки.
+    entry=sys.executable if getattr(sys,'frozen',False) else __file__
+    return Path(entry).resolve().parent/'data'/'station.db'
+
 def main():
     app=QApplication(sys.argv)
     app.setStyle('Fusion')
     app.setApplicationName('Avtovokzal')
     theme(QSettings('Avtovokzal','Desktop').value('dark','0')=='1')
-    root=Path(os.environ.get('STATION_DIR') or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
-    root.mkdir(exist_ok=True,parents=True)
-    s=Station(root/'station.db')
+    path=database_path()
+    try:
+        path.parent.mkdir(exist_ok=True,parents=True)
+        s=Station(path)
+    except (OSError, sqlite3.Error) as exc:
+        QMessageBox.critical(None,'Автовокзал',
+            f'Не удалось открыть базу {path}. Проверьте права на запись или задайте STATION_DIR.\n{exc}')
+        return
     app.setQuitOnLastWindowClosed(False)
     while Login(s).exec()==QDialog.DialogCode.Accepted:
         win=Window(s)
