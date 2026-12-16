@@ -46,3 +46,16 @@ CREATE VIEW IF NOT EXISTS board AS
  FROM trips t JOIN routes r ON t.route=r.id JOIN cities a ON a.id=r.origin
  JOIN cities z ON z.id=r.destination JOIN buses b ON b.id=t.bus
  JOIN drivers d ON d.id=t.driver JOIN platforms p ON p.id=t.platform;
+
+-- Снимок рейса на момент смены статуса. Для старых записей автор и время неизвестны.
+CREATE TABLE IF NOT EXISTS trip_events(
+ id INTEGER PRIMARY KEY,
+ trip INTEGER NOT NULL REFERENCES trips,
+ number TEXT NOT NULL, path TEXT NOT NULL, departure TEXT NOT NULL,
+ stamp TEXT, actor INTEGER REFERENCES users,
+ status TEXT NOT NULL, delay INTEGER, reason TEXT NOT NULL DEFAULT '',
+ CHECK((status='Задерживается' AND delay IS NOT NULL AND delay>0)
+       OR (status<>'Задерживается' AND delay IS NULL))
+);
+CREATE INDEX IF NOT EXISTS trip_history ON trip_events(trip,id);
+CREATE INDEX IF NOT EXISTS events_by_day ON trip_events(departure,id);

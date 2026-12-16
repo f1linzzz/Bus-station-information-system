@@ -10,6 +10,90 @@ from station import ADMIN, BOARD, CANCEL, DONE, LATE, WAY, Station, stamp
 
 
 class Tests(unittest.TestCase):
+    def test_trip_events(self) -> None:
+        self.s.login("dispatch", "Demo2026")
+        self.s.move(self.key, LATE, "Туман", 20)
+        self.s.move(self.key, LATE, "Ремонт дороги", 45)
+        self.s.move(self.key, BOARD)
+        self.s.move(self.key, CANCEL, "Закрытие трассы")
+        history = self.s.trip_history(self.key)
+        self.assertEqual([e["delay"] for e in history], [20, 45, None, None])
+        self.assertEqual(
+            [e["reason"] for e in history],
+            ["Туман", "Ремонт дороги", "", "Закрытие трассы"],
+        )
+        self.assertEqual(
+            history[1]["expected"], stamp(self.start + timedelta(minutes=45))
+        )
+        self.assertTrue(all(e["login"] == "dispatch" and e["stamp"] for e in history))
+        doc = report(self.s, 3, stamp(self.start)[:10])
+        self.assertEqual(
+            [row[3:6] for row in doc[2]],
+            [
+                [LATE, 20, "Туман"],
+                [LATE, 45, "Ремонт дороги"],
+                [CANCEL, None, "Закрытие трассы"],
+            ],
+        )
+        self.assertEqual(
+            report(self.s, 3, stamp(self.start + timedelta(days=1))[:10])[2], []
+        )
+        from openpyxl import load_workbook
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "history.xlsx"
+            export(path, *doc)
+            export(path.with_suffix(".pdf"), *doc)
+            wb = load_workbook(path)
+            self.assertEqual(
+                list(wb.worksheets[0].values)[2:], [tuple(row) for row in doc[2]]
+            )
+            wb.close()
+        for user in ("cash", "pass"):
+            self.s.login(user, "Demo2026")
+            with self.assertRaises(ValueError):
+                self.s.trip_history(self.key)
+            with self.assertRaises(ValueError):
+                report(self.s, 3, stamp(self.start)[:10])
+
+    def test_event_rollback(self) -> None:
+        before = self.s.trip(self.key)
+        with (
+            patch.object(self.s, "log", side_effect=sqlite3.OperationalError),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            self.s.move(self.key, LATE, "Туман", 10)
+        self.assertEqual(self.s.trip_history(self.key), [])
+        self.assertEqual(self.s.trip(self.key), before)
+
+    def test_event_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.db"
+            old = sqlite3.connect(path)
+            self.s.db.backup(old)
+            old.executescript("DROP TABLE trip_events; PRAGMA user_version=0;")
+            old.execute(
+                "UPDATE trips SET status=?,reason=?,delay=35 WHERE id=?",
+                (CANCEL, "Поломка", self.key),
+            )
+            old.commit()
+            old.close()
+            for _ in range(2):
+                migrated = Station(path)
+                try:
+                    migrated.uid = self.admin
+                    events = migrated.trip_history(self.key)
+                    self.assertEqual(
+                        [(e["status"], e["reason"], e["delay"]) for e in events],
+                        [(LATE, "", 35), (CANCEL, "Поломка", None)],
+                    )
+                    self.assertTrue(
+                        all(e["stamp"] is None and e["actor"] is None for e in events)
+                    )
+                    self.assertEqual(migrated.rows("PRAGMA foreign_key_check"), [])
+                finally:
+                    migrated.db.close()
+
     def test_changed_sale(self) -> None:
         from station import sale_quote
 

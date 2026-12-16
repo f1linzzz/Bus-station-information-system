@@ -361,6 +361,7 @@ class Window(QMainWindow):
                 self.cmd("Изменить", lambda: self.trip_form("edit")),
                 self.cmd("Копия", lambda: self.trip_form("copy")),
                 self.cmd("Статус", self.change_status),
+                self.cmd("История", self.show_history),
                 self.cmd("Удалить", lambda: self.remove("trips"), "danger"),
             ]
         if self.seller:
@@ -493,6 +494,48 @@ class Window(QMainWindow):
                 if isinstance(row, dict) and row["number"] == number:
                     self.grid.selectRow(index)
                     break
+
+    def show_history(self) -> None:
+        key = self.grid.selected()["id"]
+        events = self.s.trip_history(key)
+        trip = self.s.trip(key)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("История рейса · " + trip["number"])
+        dialog.resize(970, 460)
+        box = QVBoxLayout(dialog)
+        box.addWidget(label(f"{trip['number']} · {trip['path']} · {trip['departure']}"))
+        table = Grid()
+        box.addWidget(table, 1)
+        detail = label("")
+        detail.setWordWrap(True)
+        box.addWidget(detail)
+        box.addLayout(line(None, button("Закрыть", dialog.accept)))
+
+        def describe() -> None:
+            event = table.selected()
+            reason = event["reason"] or (
+                "Причина не сохранилась" if event["status"] in (LATE, CANCEL) else ""
+            )
+            detail.setText(
+                f"{event['number']} · {event['path']} · План {event['departure']}"
+                + (f" · {reason}" if reason else "")
+            )
+
+        for event in events:
+            event["stamp"] = event["stamp"] or "До обновления"
+
+        table.fill(
+            ["Записано", "Событие", "Мин. от плана", "Ожид. выезд", "Логин", "Причина"],
+            events,
+            ["stamp", "status", "delay", "expected", "login", "reason"],
+        )
+        if events:
+            table.itemSelectionChanged.connect(describe)
+            table.selectRow(len(events) - 1)
+            describe()
+        else:
+            detail.setText("Для этого рейса пока нет записей о смене статуса.")
+        dialog.exec()
 
     def change_status(self) -> None:
         t = self.grid.selected()

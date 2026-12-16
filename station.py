@@ -83,6 +83,47 @@ class Station:
             from demo import seed
 
             seed(self)
+        self._migrate_events()
+
+    def _migrate_events(self) -> None:
+        # В старой схеме отмена заменяла причину задержки, но сохраняла минуты.
+        if self.db.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return
+        with self.atomic():
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 1:
+                return
+            self.run(
+                """
+                INSERT INTO trip_events(trip,number,path,departure,status,delay,reason)
+                SELECT id,number,path,departure,?,delay,
+                       CASE WHEN status=? THEN '' ELSE coalesce(reason,'') END
+                FROM board WHERE delay>0
+                """,
+                LATE,
+                CANCEL,
+            )
+            self.run(
+                """
+                INSERT INTO trip_events(trip,number,path,departure,status,reason)
+                SELECT id,number,path,departure,status,coalesce(reason,'')
+                FROM board WHERE status=?
+                """,
+                CANCEL,
+            )
+            self.db.execute("PRAGMA user_version=1")
+
+    def trip_history(self, key: int) -> list[Row]:
+        self.allow(DISP)
+        self.trip(key)
+        return self.rows(
+            """
+            SELECT e.*,u.login,
+                   substr(datetime(e.departure,'+'||e.delay||' minutes'),1,16) AS expected
+            FROM trip_events e LEFT JOIN users u ON u.id=e.actor
+            WHERE e.trip=? ORDER BY e.id
+            """,
+            key,
+        )
 
     def rows(self, sql: str, *params: object) -> list[Row]:
         return [dict(r) for r in self.db.execute(sql, params)]
@@ -504,6 +545,21 @@ class Station:
                 t["departed"],
                 t["arrived"],
                 key,
+            )
+            self.run(
+                """
+                INSERT INTO trip_events(trip,number,path,departure,stamp,actor,status,delay,reason)
+                VALUES(?,?,?,?,?,?,?,?,?)
+                """,
+                key,
+                t["number"],
+                t["path"],
+                t["departure"],
+                now,
+                self.uid,
+                status,
+                delay if status == LATE else None,
+                t["reason"] if status in (LATE, CANCEL) else "",
             )
             self.log(status, t["number"] + " " + t["reason"])
 

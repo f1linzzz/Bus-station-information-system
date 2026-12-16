@@ -1,7 +1,7 @@
 from html import escape
 from pathlib import Path
 
-from station import CASH, DISP, Station, check, stamp
+from station import CANCEL, CASH, DISP, LATE, Station, check, stamp
 
 Document = tuple[str, list[str], list[list[object]]]
 KINDS = [
@@ -38,6 +38,31 @@ def report(s: Station, kind: int, day: str, key: int | None = None) -> Document:
             day,
         )
         label = day + " · Итого " + str(sum(a["amount"] for a in data)) + " руб."
+    elif kind == 3:
+        head = [
+            "Рейс",
+            "Направление",
+            "План",
+            "Событие",
+            "Мин.",
+            "Причина",
+            "Записано",
+            "Логин",
+        ]
+        data = s.rows(
+            """
+            SELECT e.number,e.path,substr(e.departure,12) AS planned,e.status,e.delay,
+                   nullif(e.reason,'') AS reason,coalesce(e.stamp,'До обновления') AS recorded,u.login
+            FROM trip_events e LEFT JOIN users u ON u.id=e.actor
+            WHERE e.departure>=? AND e.departure<date(?,'+1 day') AND e.status IN (?,?)
+            ORDER BY e.departure,e.trip,e.id
+            """,
+            day,
+            day,
+            LATE,
+            CANCEL,
+        )
+        label = day
     else:
         head, columns, extra = {
             0: (
@@ -54,11 +79,6 @@ def report(s: Station, kind: int, day: str, key: int | None = None) -> Document:
                 ],
                 "number,path,substr(departure,12),departed,arrived,gate,plate,pilot,status",
                 "",
-            ),
-            3: (
-                ["Рейс", "Направление", "Статус", "Мин.", "Причина"],
-                "number,path,status,delay,reason",
-                "AND (delay>0 OR status='Отменён')",
             ),
             4: (
                 [

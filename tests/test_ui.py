@@ -113,12 +113,13 @@ class UITests(unittest.TestCase):
         from PySide6.QtWidgets import (
             QApplication,
             QComboBox,
+            QDialog,
             QLineEdit,
             QPushButton,
             QSpinBox,
         )
 
-        from main import Form, Window
+        from main import Form, Grid, Window
         from station import LATE, Station
 
         app = QApplication.instance() or QApplication([])
@@ -159,6 +160,18 @@ class UITests(unittest.TestCase):
             errors.assert_not_called()
         self.assertEqual(station.trip(key)["delay"], 20)
         self.assertEqual(station.trip(key)["reason"], "Туман")
+        reasons = []
+
+        def inspect_history() -> None:
+            dialog = QApplication.activeModalWidget()
+            if isinstance(dialog, QDialog):
+                for grid in dialog.findChildren(Grid):
+                    reasons.append(grid.selected()["reason"])
+                dialog.reject()
+
+        QTimer.singleShot(0, inspect_history)
+        win.show_history()
+        self.assertEqual(reasons, ["Туман"])
         QTimer.singleShot(0, win.exit_user)
         QTimer.singleShot(2000, win.loop.quit)
         win.loop.exec()
