@@ -1,0 +1,277 @@
+"""Правила работы диспетчерской. Стоимость в целых рублях, время местное."""
+import hashlib
+import hmac
+import secrets
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, date, timedelta
+from pathlib import Path
+
+ADMIN, DISP, CASH, PASS = ROLES = ('Администратор','Диспетчер','Кассир','Пассажир')
+PLAN, BOARD, LATE, WAY, DONE, CANCEL = STATES = (
+    'Запланирован','Посадка','Задерживается','В пути','Прибыл','Отменён')
+NEXT = {PLAN:[BOARD,LATE,CANCEL], BOARD:[WAY,LATE,CANCEL], LATE:[BOARD,LATE,CANCEL],
+        WAY:[DONE], DONE:[], CANCEL:[]}
+BUS_STATES = ['Исправен','На обслуживании','Неисправен','Списан']
+DRIVER_STATES = ['Работает','В отпуске','На больничном','Уволен']
+FIELDS = {
+ 'cities':'name', 'platforms':'name',
+ 'drivers':'name birth phone license category expires hired state',
+ 'buses':'brand model plate vin year seats state note',
+ 'routes':'code origin destination km minutes price',
+ 'passengers':'name phone'
+}
+FMT='%Y-%m-%d %H:%M'
+def stamp(t=None):
+    return (t or datetime.now()).strftime(FMT)
+
+def check(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+def password(value,salt):
+    return hashlib.pbkdf2_hmac('sha256',value.encode(),salt,600000)
+
+class Station:
+    def __init__(self,path, demo=True):
+        self.db=sqlite3.connect(path,timeout=5,isolation_level=None)
+        self.db.row_factory=sqlite3.Row
+        self.uid=None
+        self.db.executescript(Path(__file__).with_name('schema.sql').read_text(encoding='utf8'))
+        if demo and not self.one('SELECT id FROM users'):
+            from demo import seed
+            seed(self)
+
+    def rows(self,sql,*params):
+        return [dict(r) for r in self.db.execute(sql,params)]
+
+    def one(self,sql,*params):
+        row=self.db.execute(sql,params).fetchone()
+        return dict(row) if row else None
+
+    def run(self,sql,*params):
+        return self.db.execute(sql,params).lastrowid
+
+    @contextmanager
+    def atomic(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def log(self,action,detail):
+        self.run('INSERT INTO audit_log(stamp,actor,action,detail) VALUES(?,?,?,?)',
+                 stamp(),self.uid,action,str(detail))
+
+    def allow(self,*roles):
+        u=self.one('SELECT id,login,role,name FROM users WHERE id=? AND enabled=1',self.uid)
+        check(u and (not roles or u['role'] in (ADMIN,*roles)),'Недостаточно прав. Проверьте учётную запись.')
+        return u
+
+    def _create(self,login,pw,role,name,phone=''):
+        login=login.strip().casefold()
+        check(role in ROLES and name.strip() and len(login)>=3,'Укажите имя и логин от 3 символов.')
+        check(len(pw)>=8,'Пароль должен содержать не менее 8 символов.')
+        salt=secrets.token_bytes(16)
+        uid=self.run('INSERT INTO users(login,salt,digest,role,name) VALUES(?,?,?,?,?)',
+                     login,salt,password(pw,salt),role,name.strip())
+        if role==PASS:
+            check(phone.strip(),'Укажите телефон.')
+            self.run('INSERT INTO passengers(name,phone,user_id) VALUES(?,?,?)',name.strip(),phone,uid)
+        self.log('Создана учётная запись',login)
+        return uid
+
+    def register(self,login,pw,name,phone='',role=PASS):
+        with self.atomic():
+            if role!=PASS:
+                self.allow(ADMIN)
+            return self._create(login,pw,role,name,phone)
+
+    def login(self,login,pw):
+        self.uid=None
+        u=self.one('SELECT * FROM users WHERE login=?',login.strip().casefold())
+        check(u and u['enabled'] and hmac.compare_digest(u['digest'],password(pw,u['salt'])),
+              'Неверный логин или пароль, либо доступ заблокирован.')
+        self.uid=u['id']
+        self.log('Вход',u['login'])
+        return self.allow()
+
+    def change_password(self,old,new):
+        with self.atomic():
+            u=self.allow()
+            v=self.one('SELECT * FROM users WHERE id=?',self.uid)
+            check(hmac.compare_digest(v['digest'],password(old,v['salt'])),'Неверный текущий пароль.')
+            check(len(new)>=8,'Минимальная длина пароля — 8 символов.')
+            salt=secrets.token_bytes(16)
+            self.run('UPDATE users SET salt=?,digest=? WHERE id=?',salt,password(new,salt),self.uid)
+            self.log('Смена пароля',u['login'])
+
+    def toggle(self,key):
+        with self.atomic():
+            self.allow(ADMIN)
+            check(key!=self.uid,'Нельзя заблокировать собственную запись.')
+            self.run('UPDATE users SET enabled=1-enabled WHERE id=?',key)
+            self.log('Изменение доступа',key)
+
+    def save(self,table,data,key=None):
+        with self.atomic():
+            self.allow(*( (CASH,) if table=='passengers' else (DISP,) ))
+            fields=FIELDS[table].split()
+            vals=[str(data[k]).strip() for k in fields]
+            check(all(v or k=='note' for k,v in zip(fields,vals)),'Заполните обязательные поля.')
+            if table=='drivers':
+                check(data['birth']<data['hired']<=stamp()[:10],'Проверьте даты рождения и приёма.')
+                check(data['state'] in DRIVER_STATES,'Неверный статус.')
+            if table=='buses':
+                check(1950<=int(data['year'])<=date.today().year+1,'Проверьте год выпуска.')
+                check(len(data['vin'])==17,'VIN должен состоять из 17 символов.')
+                check(data['state'] in BUS_STATES,'Неверный статус.')
+            if key:
+                if table=='routes' and self.one('SELECT id FROM trips WHERE route=?',key):
+                    old=self.one('SELECT * FROM routes WHERE id=?',key)
+                    check(all(str(old[k])==str(data[k]) for k in fields if k!='price'),
+                          'На маршрут уже назначены рейсы. Для изменения пути создайте новый маршрут.')
+                if table=='buses':
+                    old=self.one('SELECT * FROM buses WHERE id=?',key)
+                    if int(data['seats'])!=old['seats']:
+                        check(not self.one('SELECT id FROM trips WHERE bus=?',key),
+                              'У автобуса есть рейсы. Для другой вместимости добавьте новый автобус.')
+                if table=='passengers':
+                    check(not self.one('SELECT id FROM passengers WHERE id=? AND user_id IS NOT NULL',key),
+                          'Это профиль зарегистрированного пассажира.')
+                self.run(f"UPDATE {table} SET "+','.join(k+'=?' for k in fields)+' WHERE id=?',*vals,key)
+            else:
+                key=self.run(f"INSERT INTO {table} ({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})",*vals)
+            self.log('Сохранение записи',f'{table} № {key}')
+            return key
+
+    def delete(self,table,key):
+        with self.atomic():
+            self.allow(DISP)
+            check(table in (*FIELDS,'trips') and table!='passengers','Удаление недоступно.')
+            if table=='trips':
+                check(self.trip(key)['status']==PLAN and not self.one('SELECT id FROM tickets WHERE trip=?',key),
+                      'Удалить можно только запланированный рейс без истории продаж.')
+            self.run(f'DELETE FROM {table} WHERE id=?',key)
+            self.log('Удаление',f'{table} № {key}')
+
+    def trip(self,key):
+        row=self.one('SELECT * FROM board WHERE id=?',key)
+        check(row,'Рейс не найден. Обновите расписание.')
+        return row
+
+    def _resources(self,bus,driver,platform,start,end,key=0):
+        b=self.one('SELECT * FROM buses WHERE id=?',bus)
+        d=self.one('SELECT * FROM drivers WHERE id=?',driver)
+        check(b and b['state']==BUS_STATES[0],'Автобус недоступен. Проверьте техническое состояние.')
+        check(d and d['state']==DRIVER_STATES[0],'Водитель недоступен.')
+        check(d['expires']>=stamp(end)[:10] and 'D' in d['category'].upper(),'Проверьте срок действия прав и категорию D.')
+        rows=self.rows("""SELECT * FROM trips WHERE id<>? AND status NOT IN (?,?)
+             AND (bus=? OR driver=? OR platform=?)""",key or 0,DONE,CANCEL,bus,driver,platform)
+        for t in rows:
+            delta=timedelta(minutes=t['delay'])
+            left=datetime.fromisoformat(t['departure'])+delta
+            right=datetime.fromisoformat(t['arrival'])+delta
+            if t['departed']:
+                actual=datetime.fromisoformat(t['departed'])
+                right=max(right,actual+(right-left),datetime.now())
+                left=min(left,actual)
+            if start<right and left<end:
+                for field,value,label in [('bus',bus,'Автобус занят'),('driver',driver,'Водитель занят')]:
+                    check(value!=t[field],label+' на рейсе '+t['number'])
+            if platform==t['platform'] and abs((start-left).total_seconds())<1200:
+                raise ValueError('Платформа занята за 20 минут до отправления рейса '+t['number'])
+        return b
+
+    def schedule(self,number,route,bus,driver,platform,departure,key=None,days=1):
+        with self.atomic():
+            self.allow(DISP)
+            check(number.strip() and 1<=days<=31 and (not key or days==1),'Проверьте номер и число дней.')
+            r=self.one('SELECT * FROM routes WHERE id=?',route)
+            check(r,'Выберите маршрут.')
+            old=self.trip(key) if key else None
+            if old:
+                check(old['status'] in (PLAN,LATE,BOARD),'Рейс уже закрыт для изменений.')
+                if self.one('SELECT id FROM tickets WHERE trip=?',key):
+                    check(old['route']==route and number==old['number'] and old['departure']==departure,
+                          'У рейса есть билеты. Для переноса используйте задержку, для смены маршрута — отмену.')
+            for i in range(days):
+                start=datetime.fromisoformat(departure)+timedelta(days=i)
+                end=start+timedelta(minutes=r['minutes'])
+                shift=timedelta(minutes=old['delay'] if old else 0)
+                check(stamp(start+shift)>=stamp() or (old and old['departure']==departure),'Нельзя создать рейс в прошлом.')
+                b=self._resources(bus,driver,platform,start+shift,end+shift,key)
+                num=number.strip() if days==1 else f'{number.strip()}-{start:%Y%m%d}'
+                price=old['price'] if old and route==old['route'] else r['price']
+                args=(num,route,bus,driver,platform,stamp(start),stamp(end),price)
+                if old:
+                    check(not self.one('SELECT id FROM tickets WHERE trip=? AND refunded IS NULL AND seat>?',key,b['seats']),
+                          'В новом автобусе отсутствуют проданные места.')
+                    self.run('UPDATE trips SET number=?,route=?,bus=?,driver=?,platform=?,departure=?,arrival=?,price=? WHERE id=?',*args,key)
+                    result=key
+                else:
+                    result=self.run('INSERT INTO trips(number,route,bus,driver,platform,departure,arrival,price) VALUES(?,?,?,?,?,?,?,?)',*args)
+                self.log('Изменение расписания',num)
+            return result
+
+    def move(self,key,status,reason='',delay=0):
+        with self.atomic():
+            self.allow(DISP)
+            t=self.trip(key)
+            check(status in NEXT[t['status']],'Этот переход недоступен. Обновите расписание.')
+            now=stamp()
+            if status in (CANCEL,LATE):
+                check(reason.strip(),'Укажите причину.')
+                t['reason']=reason.strip()
+            if status==LATE:
+                check(delay>0,'Задайте общую задержку в минутах.')
+                t['delay']=delay
+            if status in (LATE,BOARD,WAY):
+                planned=datetime.fromisoformat(t['departure'])
+                start=planned+timedelta(minutes=t['delay'])
+                if status==WAY:
+                    check(now>=stamp(start),'Время отправления ещё не наступило.')
+                    start=datetime.fromisoformat(now)
+                    t['departed']=now
+                self._resources(t['bus'],t['driver'],t['platform'],start,
+                                start+(datetime.fromisoformat(t['arrival'])-planned),key)
+            if status==DONE:
+                t['arrived']=now
+            self.run('UPDATE trips SET status=?,reason=?,delay=?,departed=?,arrived=? WHERE id=?',
+                     status,t['reason'],t['delay'],t['departed'],t['arrived'],key)
+            self.log(status,t['number']+' '+t['reason'])
+
+    def sell(self,key,seat,passenger=None,quote=None):
+        with self.atomic():
+            u=self.allow(CASH,PASS)
+            t=self.trip(key)
+            check(t['status'] in (PLAN,BOARD,LATE) and t['expected'][:16]>stamp(),'Продажа на рейс закрыта.')
+            check(quote is None or quote==(t['path'],t['departure'],t['price']),'Рейс изменён. Откройте продажу заново.')
+            check(1<=seat<=t['seats'],'Проверьте номер места.')
+            if u['role']==PASS:
+                passenger=self.one('SELECT id FROM passengers WHERE user_id=?',self.uid)['id']
+            check(passenger,'Выберите пассажира.')
+            check(not self.one('SELECT id FROM tickets WHERE trip=? AND seat=? AND refunded IS NULL',key,seat),'Место уже занято.')
+            tid=self.run('INSERT INTO tickets(trip,passenger,seat,amount,sold,seller) VALUES(?,?,?,?,?,?)',
+                         key,passenger,seat,t['price'],stamp(),self.uid)
+            self.log('Продажа билета',tid)
+            return tid
+
+    def tickets(self,key=None):
+        u=self.allow()
+        return self.rows("""SELECT x.*, p.name, b.path,b.number,b.departure,b.status,b.gate,b.expected
+          FROM tickets x JOIN passengers p ON p.id=x.passenger JOIN board b ON b.id=x.trip
+          WHERE (? IS NULL OR x.id=?) AND (?<>? OR p.user_id=?) ORDER BY x.id DESC""",
+          key,key,u['role'],PASS,self.uid)
+
+    def refund(self,key):
+        with self.atomic():
+            self.allow(CASH,PASS)
+            rows=self.tickets(key)
+            check(rows and not rows[0]['refunded'],'Билет недоступен или уже возвращён.')
+            check(rows[0]['status'] not in (WAY,DONE),'Рейс уже отправлен.')
+            self.run('UPDATE tickets SET refunded=?, refund_by=? WHERE id=?',stamp(),self.uid,key)
+            self.log('Возврат билета',key)
